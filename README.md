@@ -11,38 +11,25 @@ Java 17+ and Spring Framework 6.1+ (Spring Boot 3.2+).
 ## How to use
 ```java
 final Cache myCache = myCacheManager.getCache("my-cache");
-final Cache myWrappedCache = new EnhancedTransactionAwareCacheDecorator(myCache, cacheCacheResult);
+final Cache myWrappedCache = new EnhancedTransactionAwareCacheDecorator(myCache);
+
+// or, with options
+final Cache myWrappedCache = EnhancedTransactionAwareCacheDecorator.builder(myCache)
+        .cacheDelegateReads(true)
+        .build();
 ```
 
-To use it with `@Cacheable` and friends, decorate the caches your `CacheManager` hands out, for example:
+To make `@Cacheable`, `@CachePut` and `@CacheEvict` transaction-aware, register an `EnhancedTransactionAwareCacheManager` around your cache manager:
 
 ```java
-public class EnhancedTransactionAwareCacheManager implements CacheManager
+@Bean
+public CacheManager cacheManager()
 {
-    private final CacheManager target;
-    private final ConcurrentMap<String, Cache> caches = new ConcurrentHashMap<>();
-
-    public EnhancedTransactionAwareCacheManager(CacheManager target)
-    {
-        this.target = target;
-    }
-
-    @Override
-    public Cache getCache(String name)
-    {
-        final Cache cache = target.getCache(name);
-        return cache != null ? caches.computeIfAbsent(name, n -> new EnhancedTransactionAwareCacheDecorator(cache)) : null;
-    }
-
-    @Override
-    public Collection<String> getCacheNames()
-    {
-        return target.getCacheNames();
-    }
+    return new EnhancedTransactionAwareCacheManager(new ConcurrentMapCacheManager());
 }
 ```
 
-A benefit of knowing the transaction boundaries is that we can support caching of a value coming from the delegate cache, as it may be remote and impose roundtrip and deserialization costs compared to a simple Hashmap lookup. This will of course only be beneficial if the same value is accessed more than once inside the same transaction. This can be enabled by setting `cacheCacheResult` to `true`.
+A benefit of knowing the transaction boundaries is that we can support caching of a value coming from the delegate cache, as it may be remote and impose roundtrip and deserialization costs compared to a simple Hashmap lookup. This will of course only be beneficial if the same value is accessed more than once inside the same transaction. This can be enabled with `cacheDelegateReads(true)` on the builder.
 
 ## Why not just use Spring's own [TransactionAwareCacheDecorator](https://docs.spring.io/spring/docs/current/javadoc-api/org/springframework/cache/transaction/TransactionAwareCacheDecorator.html)?
 
@@ -58,15 +45,22 @@ This decorator on the other hand, holds a transient cache for the duration of th
 |`clear` | ❌ Not visible| ✅ Visible|
 
 ## Will this make my cache transactional?
-No, it will not. This decorator will just prevent the underlying cache to be populated with data before the transaction is committed. Also, the cache isolation can be considered `READ COMMITTED`, i.e. if another transaction updates the cache (and commits) it will be instantly visible, except if `cacheCacheResult` is enabled and the value has already been read.
+No, it will not. This decorator will just prevent the underlying cache to be populated with data before the transaction is committed. Also, the cache isolation can be considered `READ COMMITTED`, i.e. if another transaction updates the cache (and commits) it will be instantly visible, except if `cacheDelegateReads` is enabled and the value has already been read.
 
 ## Behaviour details
 * **Nested and suspended transactions.** Each transaction scope has its own view. A `REQUIRES_NEW` transaction does not see the suspended outer transaction's uncommitted changes, and its own changes are applied when it commits (or discarded when it rolls back), independently of the outer transaction. The same applies to `NOT_SUPPORTED` scopes. `NESTED` (savepoint) transactions share their parent's view; rolling back to a savepoint does not discard cache changes made after it.
 * **`evictIfPresent` and `invalidate`** (used by `@CacheEvict(beforeInvocation = true)`) behave like `evict` and `clear` inside a transaction: visible immediately, applied on commit.
-* **`putIfAbsent`** cannot be done atomically against the delegate inside a transaction, so by default it throws `IllegalStateException` while a transaction is active. Construct the decorator with `errorOnUnsafe = false` to let it write straight to the delegate instead. Outside a transaction it always delegates.
+* **`putIfAbsent`** works against the transaction's view inside a transaction: an absent key is put transiently and written on commit. The delegate is not locked, so a value another transaction puts in the meantime is overwritten on commit.
 * **After-commit callbacks.** Cache operations from other `afterCommit`/`afterCompletion` callbacks (including `@TransactionalEventListener`) reach the delegate cache.
 * **Failures when applying changes.** Changes are copied to the delegate after the transaction has committed. Clears and evictions are applied first; a failing delegate operation is logged and does not stop the others or fail the caller.
 * **`retrieve`** (asynchronous retrieval) is not transaction-aware and reads from the delegate.
+
+## Migrating from 1.x
+* Replace the boolean constructors with the builder: `new EnhancedTransactionAwareCacheDecorator(cache, true)` becomes `EnhancedTransactionAwareCacheDecorator.builder(cache).cacheDelegateReads(true).build()`.
+* `errorOnUnsafe` is gone: `putIfAbsent` is now transactional (see above).
+* The decorator implements `Cache` directly and no longer extends Spring's `TransactionAwareCacheDecorator`. The dependency is `spring-context` instead of `spring-context-support`.
+* `EvictMarker`, `ReadOnlyValueWrapper`, `TransactionCacheState`, `TransientCacheData` and the static `reset()`/`isDirty()` methods are no longer public.
+* Use `EnhancedTransactionAwareCacheManager` instead of writing your own cache manager wrapper.
 
 ## References
 * https://github.com/spring-projects/spring-framework/issues/17353

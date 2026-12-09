@@ -86,20 +86,47 @@ class EnhancedTransactionAwareCacheDecoratorTest
     }
 
     @Test
-    void putIfAbsentInsideTransactionThrowsByDefault()
+    void putIfAbsentInsideTransactionIsTransactional()
     {
-        Tx.commit(() -> assertThatThrownBy(() -> decoratorA.putIfAbsent("foo", "bar")).isInstanceOf(IllegalStateException.class));
+        decoratorA.put("existing", "old");
+
+        Tx.commit(() ->
+        {
+            assertThat(decoratorA.putIfAbsent("foo", "bar")).isNull();
+            assertThat(decoratorA.putIfAbsent("foo", "other").get()).isEqualTo("bar");
+            assertThat(decoratorA.putIfAbsent("existing", "new").get()).isEqualTo("old");
+            assertThat(realCacheA).doesNotContainKey("foo");
+        });
+
+        assertThat(realCacheA).containsEntry("foo", "bar").containsEntry("existing", "old");
+    }
+
+    @Test
+    void putIfAbsentInsideTransactionIsDiscardedOnRollback()
+    {
+        Tx.rollback(() -> assertThat(decoratorA.putIfAbsent("foo", "bar")).isNull());
+
         assertThat(realCacheA).isEmpty();
     }
 
     @Test
-    void putIfAbsentInsideTransactionWritesToDelegateWhenUnsafeAllowed()
+    void putIfAbsentSeesEvictionsInsideTransaction()
     {
-        final Cache decorator = new EnhancedTransactionAwareCacheDecorator(new ConcurrentMapCache("my-cache", realCacheA, true), false, false);
-        Tx.rollback(() -> assertThat(decorator.putIfAbsent("foo", "bar")).isNull());
+        decoratorA.put("foo", "old");
 
-        // Documented as unsafe: the write bypasses the transaction
-        assertThat(realCacheA).containsEntry("foo", "bar");
+        Tx.commit(() ->
+        {
+            decoratorA.evict("foo");
+            assertThat(decoratorA.putIfAbsent("foo", "new")).isNull();
+        });
+
+        assertThat(realCacheA).containsEntry("foo", "new");
+    }
+
+    @Test
+    void builderRejectsNullTarget()
+    {
+        assertThatThrownBy(() -> EnhancedTransactionAwareCacheDecorator.builder(null)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -320,9 +347,9 @@ class EnhancedTransactionAwareCacheDecoratorTest
     }
 
     @Test
-    void cacheCacheResultKeepsDelegateValueForTheRestOfTheTransaction()
+    void cacheDelegateReadsKeepsDelegateValueForTheRestOfTheTransaction()
     {
-        final Cache decorator = new EnhancedTransactionAwareCacheDecorator(new ConcurrentMapCache("my-cache-a", realCacheA, true), true);
+        final Cache decorator = EnhancedTransactionAwareCacheDecorator.builder(new ConcurrentMapCache("my-cache-a", realCacheA, true)).cacheDelegateReads(true).build();
         realCacheA.put("foo", "bar");
 
         Tx.commit(() ->
@@ -337,7 +364,7 @@ class EnhancedTransactionAwareCacheDecoratorTest
     }
 
     @Test
-    void readsWithoutCacheCacheResultRegisterNoSynchronization()
+    void readsWithoutCacheDelegateReadsRegisterNoSynchronization()
     {
         realCacheA.put("foo", "bar");
 
@@ -362,9 +389,9 @@ class EnhancedTransactionAwareCacheDecoratorTest
     }
 
     @Test
-    void cacheCacheResultReturnsTheSameWrapperOnRepeatedReads()
+    void cacheDelegateReadsReturnsTheSameWrapperOnRepeatedReads()
     {
-        final Cache decorator = new EnhancedTransactionAwareCacheDecorator(new ConcurrentMapCache("my-cache-a", realCacheA, true), true);
+        final Cache decorator = EnhancedTransactionAwareCacheDecorator.builder(new ConcurrentMapCache("my-cache-a", realCacheA, true)).cacheDelegateReads(true).build();
         realCacheA.put("foo", "bar");
 
         Tx.commit(() ->
@@ -376,9 +403,9 @@ class EnhancedTransactionAwareCacheDecoratorTest
     }
 
     @Test
-    void cacheCacheResultKeepsACachedNullFromTheDelegateAsCachedNull()
+    void cacheDelegateReadsKeepsACachedNullFromTheDelegateAsCachedNull()
     {
-        final Cache decorator = new EnhancedTransactionAwareCacheDecorator(new ConcurrentMapCache("my-cache-a", realCacheA, true), true);
+        final Cache decorator = EnhancedTransactionAwareCacheDecorator.builder(new ConcurrentMapCache("my-cache-a", realCacheA, true)).cacheDelegateReads(true).build();
         realCacheA.put("foo", NullValue.INSTANCE);
 
         Tx.commit(() ->
@@ -507,7 +534,7 @@ class EnhancedTransactionAwareCacheDecoratorTest
     }
 
     @Test
-    void withoutCacheCacheResultDelegateChangesAreSeenImmediately()
+    void withoutCacheDelegateReadsDelegateChangesAreSeenImmediately()
     {
         realCacheA.put("foo", "bar");
 

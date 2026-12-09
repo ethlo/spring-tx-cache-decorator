@@ -23,25 +23,31 @@ package com.ethlo.cache.spring;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.cache.Cache;
 import org.springframework.cache.support.SimpleValueWrapper;
-import org.springframework.cache.transaction.TransactionAwareCacheDecorator;
 import org.springframework.lang.NonNull;
 import org.springframework.lang.Nullable;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.util.Assert;
 
 /**
  * Cache decorator that keeps changes made inside a Spring-managed transaction visible within that transaction, and
- * copies them to the delegate cache only after commit.
+ * copies them to the delegate cache only after commit. Outside a transaction, all operations go straight to the
+ * delegate cache.
  * <p>
  * The asynchronous {@code retrieve} methods are not transaction-aware and always read from the delegate cache.
+ *
+ * @see #builder(Cache)
+ * @see EnhancedTransactionAwareCacheManager
  */
-public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCacheDecorator
+public class EnhancedTransactionAwareCacheDecorator implements Cache
 {
     private static final Logger logger = LoggerFactory.getLogger(EnhancedTransactionAwareCacheDecorator.class);
 
@@ -53,38 +59,64 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     private static final ThreadLocal<TransactionCacheState> transientData = new ThreadLocal<>();
 
     /**
-     * Remembers, with cacheCacheResult, that the delegate had no entry. Read-only, so never copied to the delegate.
+     * Remembers, with cacheDelegateReads, that the delegate had no entry. Read-only, so never copied to the delegate.
      */
     private static final ReadOnlyValueWrapper MISS = new ReadOnlyValueWrapper(null);
 
-    private final boolean errorOnUnsafe;
-    private final boolean cacheCacheResult;
+    private final Cache targetCache;
+    private final boolean cacheDelegateReads;
 
-    public EnhancedTransactionAwareCacheDecorator(final Cache cache)
+    /**
+     * Decorate a cache with default settings
+     *
+     * @param targetCache The cache to delegate to
+     */
+    public EnhancedTransactionAwareCacheDecorator(final Cache targetCache)
     {
-        this(cache, true, false);
+        this(builder(targetCache));
+    }
+
+    private EnhancedTransactionAwareCacheDecorator(final Builder builder)
+    {
+        this.targetCache = builder.targetCache;
+        this.cacheDelegateReads = builder.cacheDelegateReads;
     }
 
     /**
-     * @param cache            The cache to delegate to
-     * @param cacheCacheResult Whether to cache the result from the delegate cache result until the end of the transaction
+     * @param targetCache The cache to delegate to
+     * @return A builder for a decorator of the given cache
      */
-    public EnhancedTransactionAwareCacheDecorator(final Cache cache, final boolean cacheCacheResult)
+    public static Builder builder(final Cache targetCache)
     {
-        this(cache, true, cacheCacheResult);
-    }
-
-    public EnhancedTransactionAwareCacheDecorator(final Cache cache, final boolean errorOnUnsafe, final boolean cacheCacheResult)
-    {
-        super(cache);
-        this.errorOnUnsafe = errorOnUnsafe;
-        this.cacheCacheResult = cacheCacheResult;
+        return new Builder(targetCache);
     }
 
     /**
-     * Removes any transient data without any attempt to synchronize to delegate cache(s)
+     * @return The cache this decorator delegates to
      */
-    public static void reset()
+    public Cache getTargetCache()
+    {
+        return targetCache;
+    }
+
+    @Override
+    @NonNull
+    public String getName()
+    {
+        return targetCache.getName();
+    }
+
+    @Override
+    @NonNull
+    public Object getNativeCache()
+    {
+        return targetCache.getNativeCache();
+    }
+
+    /**
+     * Removes any transient data of the current scope without copying it to the delegate caches. For tests.
+     */
+    static void reset()
     {
         transientData.remove();
     }
@@ -100,7 +132,6 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
         {
             state = new TransactionCacheState();
             TransactionSynchronizationManager.registerSynchronization(new CacheSynchronization(state));
-            state.setupCacheSynchronizationCallback();
             transientData.set(state);
             logger.debug("Transaction synchronization callback added");
         }
@@ -182,9 +213,10 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     }
 
     /**
-     * @return Whether the current synchronization scope on this thread holds changes not yet copied to the delegate caches
+     * @return Whether the current synchronization scope on this thread holds changes not yet copied to the delegate
+     * caches. For tests.
      */
-    public static boolean isDirty()
+    static boolean isDirty()
     {
         final TransactionCacheState state = transientData.get();
         return state != null && state.all().stream().anyMatch(TransientCacheData::isDirty);
@@ -196,7 +228,7 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     {
         if (!isTransactionalScope())
         {
-            return getTargetCache().get(key);
+            return targetCache.get(key);
         }
 
         final TransientCacheData existing = existingTcd();
@@ -218,10 +250,10 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
             }
         }
 
-        logger.debug("Fetching {} from delegate cache {}", key, getTargetCache().getName());
-        final ValueWrapper fromRealCache = getTargetCache().get(key);
+        logger.debug("Fetching {} from delegate cache {}", key, targetCache.getName());
+        final ValueWrapper fromRealCache = targetCache.get(key);
 
-        if (!cacheCacheResult)
+        if (!cacheDelegateReads)
         {
             return fromRealCache;
         }
@@ -240,13 +272,13 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     private TransientCacheData existingTcd()
     {
         final TransactionCacheState state = transientData.get();
-        return state != null ? state.find(getTargetCache()) : null;
+        return state != null ? state.find(targetCache) : null;
     }
 
     private TransientCacheData tcdForWrite()
     {
-        logger.trace("Getting transient cache for {}", getTargetCache().getName());
-        return currentStateForWrite().get(getTargetCache());
+        logger.trace("Getting transient cache for {}", targetCache.getName());
+        return currentStateForWrite().get(targetCache);
     }
 
     @Override
@@ -266,9 +298,10 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     @Nullable
     public <T> T get(final @NonNull Object key, final @NonNull Callable<T> valueLoader)
     {
-    	if (!isTransactionalScope()) {
-    		return getTargetCache().get(key, valueLoader);
-    	}
+        if (!isTransactionalScope())
+        {
+            return targetCache.get(key, valueLoader);
+        }
         final ValueWrapper res = get(key);
         if (res != null)
         {
@@ -283,22 +316,48 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     @Override
     public void put(final @NonNull Object key, final Object value)
     {
-    	if (!isTransactionalScope()) {
-    		getTargetCache().put(key, value);
-    		return;
-    	}
+        if (!isTransactionalScope())
+        {
+            targetCache.put(key, value);
+            return;
+        }
         tcdForWrite().getTransientCache().put(key, new SimpleValueWrapper(value));
     }
 
+    /**
+     * Inside a transaction, the check and the put are made against the transaction's view: an absent key is put
+     * transiently and copied to the delegate cache on commit. The delegate cache is not locked, so another
+     * transaction may put the same key in the meantime; its value is then overwritten on commit.
+     */
     @Override
     @Nullable
     public ValueWrapper putIfAbsent(final @NonNull Object key, final Object value)
     {
-        if (errorOnUnsafe && isTransactionalScope())
+        if (!isTransactionalScope())
         {
-            throw new IllegalStateException("putIfAbsent is not supported inside a transaction when errorOnUnsafe is enabled");
+            return targetCache.putIfAbsent(key, value);
         }
-        return getTargetCache().putIfAbsent(key, value);
+        final ValueWrapper existing = get(key);
+        if (existing != null)
+        {
+            return existing;
+        }
+        put(key, value);
+        return null;
+    }
+
+    @Override
+    @Nullable
+    public CompletableFuture<?> retrieve(final @NonNull Object key)
+    {
+        return targetCache.retrieve(key);
+    }
+
+    @Override
+    @NonNull
+    public <T> CompletableFuture<T> retrieve(final @NonNull Object key, final @NonNull Supplier<CompletableFuture<T>> valueLoader)
+    {
+        return targetCache.retrieve(key, valueLoader);
     }
 
     /**
@@ -312,7 +371,7 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     {
         if (!isTransactionalScope())
         {
-            return getTargetCache().evictIfPresent(key);
+            return targetCache.evictIfPresent(key);
         }
         final boolean present = get(key) != null;
         evict(key);
@@ -331,7 +390,7 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     {
         if (!isTransactionalScope())
         {
-            return getTargetCache().invalidate();
+            return targetCache.invalidate();
         }
         clear();
         return false;
@@ -340,20 +399,22 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     @Override
     public void evict(final @NonNull Object key)
     {
-    	if (!isTransactionalScope()) {
-    		getTargetCache().evict(key);
-    		return;
-    	}
+        if (!isTransactionalScope())
+        {
+            targetCache.evict(key);
+            return;
+        }
         tcdForWrite().getTransientCache().put(key, EvictMarker.INSTANCE);
     }
 
     @Override
     public void clear()
     {
-    	if (!isTransactionalScope()) {
-    		getTargetCache().clear();
-    		return;
-    	}
+        if (!isTransactionalScope())
+        {
+            targetCache.clear();
+            return;
+        }
         final TransientCacheData tcd = tcdForWrite();
         tcd.setCleared();
         tcd.getTransientCache().clear();
@@ -416,6 +477,45 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
                 }
                 logger.debug("Transaction completed. Cleared transient data");
             }
+        }
+    }
+
+    /**
+     * Builder for {@link EnhancedTransactionAwareCacheDecorator}
+     */
+    public static final class Builder
+    {
+        private final Cache targetCache;
+        private boolean cacheDelegateReads = false;
+
+        private Builder(final Cache targetCache)
+        {
+            Assert.notNull(targetCache, "targetCache must not be null");
+            this.targetCache = targetCache;
+        }
+
+        /**
+         * Whether to keep values read from the delegate cache (including misses) for the rest of the transaction,
+         * avoiding repeated round-trips to a remote delegate. Values read this way are not written back. Default
+         * false.
+         * <p>
+         * When enabled, changes committed by other transactions are not seen for keys this transaction already read.
+         *
+         * @param cacheDelegateReads Whether to keep delegate reads
+         * @return This builder
+         */
+        public Builder cacheDelegateReads(final boolean cacheDelegateReads)
+        {
+            this.cacheDelegateReads = cacheDelegateReads;
+            return this;
+        }
+
+        /**
+         * @return The decorator
+         */
+        public EnhancedTransactionAwareCacheDecorator build()
+        {
+            return new EnhancedTransactionAwareCacheDecorator(this);
         }
     }
 

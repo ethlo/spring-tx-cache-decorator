@@ -25,9 +25,9 @@ import org.springframework.cache.support.SimpleValueWrapper;
 /**
  * Marker for not writing the value back to the delegate cache (as this value came from the cache with read operation)
  */
-public class ReadOnlyValueWrapper extends SimpleValueWrapper
+final class ReadOnlyValueWrapper extends SimpleValueWrapper
 {
-    public ReadOnlyValueWrapper(Object value)
+    ReadOnlyValueWrapper(Object value)
     {
         super(value);
     }

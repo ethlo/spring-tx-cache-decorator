@@ -25,39 +25,39 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import org.springframework.cache.Cache;
 
-public class TransientCacheData
+final class TransientCacheData
 {
     private final Map<Object, Cache.ValueWrapper> transientCache = new ConcurrentHashMap<>();
     private final Cache delegate;
 
     private boolean isCleared = false;
 
-    public TransientCacheData(Cache delegate)
+    TransientCacheData(Cache delegate)
     {
         this.delegate = delegate;
     }
 
-    public boolean isCleared()
+    boolean isCleared()
     {
         return isCleared;
     }
 
-    public void setCleared()
+    void setCleared()
     {
         isCleared = true;
     }
 
-    public Map<Object, Cache.ValueWrapper> getTransientCache()
+    Map<Object, Cache.ValueWrapper> getTransientCache()
     {
         return this.transientCache;
     }
 
-    public Cache getDelegate()
+    Cache getDelegate()
     {
         return delegate;
     }
 
-    public boolean isDirty()
+    boolean isDirty()
     {
         return transientCache.values().stream().anyMatch(valueWrapper -> (!(valueWrapper instanceof ReadOnlyValueWrapper)));
     }

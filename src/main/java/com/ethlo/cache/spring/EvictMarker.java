@@ -22,9 +22,9 @@ package com.ethlo.cache.spring;
 
 import org.springframework.cache.Cache;
 
-public class EvictMarker implements Cache.ValueWrapper
+final class EvictMarker implements Cache.ValueWrapper
 {
-    public static EvictMarker INSTANCE = new EvictMarker();
+    static final EvictMarker INSTANCE = new EvictMarker();
 
     private EvictMarker()
     {

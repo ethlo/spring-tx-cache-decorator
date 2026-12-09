@@ -22,7 +22,6 @@ package com.ethlo.cache.spring;
 
 import java.util.Collection;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 import org.springframework.cache.Cache;
@@ -30,12 +29,10 @@ import org.springframework.cache.Cache;
 /**
  * Transient cache changes belonging to one transaction synchronization scope on the current thread.
  */
-public class TransactionCacheState
+final class TransactionCacheState
 {
     // Keyed by delegate instance, so different caches that share a name are kept apart
     private final Map<Cache, TransientCacheData> transientCaches = new IdentityHashMap<>();
-
-    private boolean hasSyncSetup = false;
 
     private boolean completing = false;
 
@@ -49,25 +46,7 @@ public class TransactionCacheState
         this.completing = true;
     }
 
-    /**
-     * @deprecated Internal; a state now always has its synchronization registered when it is created
-     */
-    @Deprecated
-    public boolean isSyncSetup()
-    {
-        return hasSyncSetup;
-    }
-
-    /**
-     * @deprecated Internal
-     */
-    @Deprecated
-    public void setupCacheSynchronizationCallback()
-    {
-        this.hasSyncSetup = true;
-    }
-
-    public TransientCacheData get(final Cache cache)
+    TransientCacheData get(final Cache cache)
     {
         return transientCaches.computeIfAbsent(cache, TransientCacheData::new);
     }
@@ -85,17 +64,5 @@ public class TransactionCacheState
     Collection<TransientCacheData> all()
     {
         return transientCaches.values();
-    }
-
-    /**
-     * @return A snapshot keyed by cache name. If several caches share a name, only one of them is included.
-     * @deprecated Internal; use is discouraged as cache names are not unique
-     */
-    @Deprecated
-    public Map<String, TransientCacheData> transientCaches()
-    {
-        final Map<String, TransientCacheData> byName = new LinkedHashMap<>();
-        transientCaches.forEach((cache, data) -> byName.putIfAbsent(cache.getName(), data));
-        return byName;
     }
 }

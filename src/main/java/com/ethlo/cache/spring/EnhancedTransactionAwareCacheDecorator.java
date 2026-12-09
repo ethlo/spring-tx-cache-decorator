@@ -21,7 +21,6 @@ package com.ethlo.cache.spring;
  */
 
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.function.Function;
 
@@ -46,6 +45,11 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
      * is held by its {@link CacheSynchronization} and restored on resume.
      */
     private static final ThreadLocal<TransactionCacheState> transientData = new ThreadLocal<>();
+
+    /**
+     * Remembers, with cacheCacheResult, that the delegate had no entry. Read-only, so never copied to the delegate.
+     */
+    private static final ReadOnlyValueWrapper MISS = new ReadOnlyValueWrapper(null);
 
     private final boolean errorOnUnsafe;
     private final boolean cacheCacheResult;
@@ -95,11 +99,6 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
             logger.debug("Transaction synchronization callback added");
         }
         return state;
-    }
-
-    private static boolean isNull(ValueWrapper wrapper)
-    {
-        return wrapper == null || wrapper.get() == null;
     }
 
     private static void copyTransientToDelegateCaches(final TransactionCacheState state)
@@ -155,9 +154,9 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
         if (existing != null)
         {
             final ValueWrapper res = existing.getTransientCache().get(key);
-            if (res == EvictMarker.INSTANCE)
+            if (res == EvictMarker.INSTANCE || res == MISS)
             {
-                // Was explicitly set as evicted
+                // Explicitly evicted in this transaction, or known to be missing from the delegate
                 return null;
             }
             else if (res != null)
@@ -173,15 +172,16 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
         logger.debug("Fetching {} from delegate cache {}", key, getTargetCache().getName());
         final ValueWrapper fromRealCache = getTargetCache().get(key);
 
-        if (cacheCacheResult)
+        if (!cacheCacheResult)
         {
-            final ValueWrapper result = Optional.ofNullable(fromRealCache).map(ValueWrapper::get).map(ReadOnlyValueWrapper::new).filter(v -> !isNull(v)).orElse(new ReadOnlyValueWrapper(null));
-
-            // Avoid the delegate cache being utilized again for this transaction
-            tcdForWrite().getTransientCache().put(key, result);
+            return fromRealCache;
         }
 
-        return fromRealCache;
+        // Avoid the delegate cache being utilized again for this transaction. A miss stays a miss; a cached null
+        // (from a delegate allowing null values) stays a cached null.
+        final ValueWrapper result = fromRealCache != null ? new ReadOnlyValueWrapper(fromRealCache.get()) : MISS;
+        tcdForWrite().getTransientCache().put(key, result);
+        return fromRealCache != null ? result : null;
     }
 
     /**
@@ -204,7 +204,13 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     @Nullable
     public <T> T get(final @NonNull Object key, final Class<T> type)
     {
-        return (T) Optional.ofNullable(get(key)).map(ValueWrapper::get).orElse(null);
+        final ValueWrapper wrapper = get(key);
+        final Object value = wrapper != null ? wrapper.get() : null;
+        if (value != null && type != null && !type.isInstance(value))
+        {
+            throw new IllegalStateException("Cached value is not of required type [" + type.getName() + "]: " + value);
+        }
+        return (T) value;
     }
 
     @Override

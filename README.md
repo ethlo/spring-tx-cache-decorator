@@ -6,7 +6,7 @@
 Simple, transaction-aware cache decorator that holds cache values transiently until commit to avoid polluting the cache with invalid values in case of a rollback.
 
 ## Requirements
-Java 17+ and Spring Framework 6.1+ (Spring Boot 3.2+).
+Java 17+ and Spring Framework 6.1+ (Spring Boot 3.2+). Built against Spring 6.1 and tested against 6.1, 6.2 and 7.1.
 
 ## How to use
 ```java

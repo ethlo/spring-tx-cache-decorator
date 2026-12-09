@@ -37,6 +37,18 @@ public class TransactionCacheState
 
     private boolean hasSyncSetup = false;
 
+    private boolean completing = false;
+
+    boolean isCompleting()
+    {
+        return completing;
+    }
+
+    void setCompleting()
+    {
+        this.completing = true;
+    }
+
     /**
      * @deprecated Internal; a state now always has its synchronization registered when it is created
      */
@@ -63,6 +75,11 @@ public class TransactionCacheState
     TransientCacheData find(final Cache cache)
     {
         return transientCaches.get(cache);
+    }
+
+    void clear()
+    {
+        transientCaches.clear();
     }
 
     Collection<TransientCacheData> all()

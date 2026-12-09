@@ -30,7 +30,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.springframework.cache.Cache;
 import org.springframework.cache.concurrent.ConcurrentMapCache;
@@ -38,13 +37,9 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
- * Regression tests for known defects (ids refer to the December 2026 code review).
- * <p>
- * Each test describes the correct behaviour and currently fails, so it is {@link Disabled} with the finding id.
- * The pull request that fixes a finding removes the corresponding {@code @Disabled}.
- * Run them all with {@code -Djunit.jupiter.conditions.deactivate=org.junit.*DisabledCondition}.
+ * Regression tests for defects found in the December 2026 code review. Test comments carry the finding ids.
  */
-class KnownDefectsTest
+class ReviewRegressionTest
 {
     private ConcurrentMap<Object, Object> realCache;
     private Cache decorator;
@@ -145,7 +140,6 @@ class KnownDefectsTest
     // H3: cache writes from other afterCommit callbacks are dropped
 
     @Test
-    @Disabled("H3: a cache write from an afterCommit callback registered after the decorator's is silently lost")
     void writeFromLaterAfterCommitCallbackReachesDelegate()
     {
         Tx.commit(() ->
@@ -220,7 +214,6 @@ class KnownDefectsTest
     // H6: a failing delegate write during flush
 
     @Test
-    @Disabled("H6: one failing delegate write aborts the flush (skipping evictions) and throws after the commit")
     void failingDelegateWriteDoesNotBlockOtherChangesOrFailTheCaller()
     {
         realCache.put("k", "stale");

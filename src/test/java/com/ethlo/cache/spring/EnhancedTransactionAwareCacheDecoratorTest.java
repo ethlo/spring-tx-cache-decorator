@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.cache.Cache;
 import org.springframework.cache.concurrent.ConcurrentMapCache;
 import org.springframework.cache.support.NullValue;
+import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
@@ -447,6 +448,62 @@ class EnhancedTransactionAwareCacheDecoratorTest
         });
 
         assertThat(realCacheA).containsEntry("foo", "bar");
+    }
+
+    @Test
+    void writeFromAfterCommitCallbackReachesDelegateWhenTransactionHadNoCacheChanges()
+    {
+        Tx.commit(() -> TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization()
+        {
+            @Override
+            public void afterCommit()
+            {
+                decoratorA.put("fromAfterCommit", 1);
+            }
+        }));
+
+        assertThat(realCacheA).containsEntry("fromAfterCommit", 1);
+    }
+
+    @Test
+    void writeFromAfterCompletionCallbackGoesStraightToDelegate()
+    {
+        // @TransactionalEventListener(phase = AFTER_COMMIT) listeners run in afterCompletion
+        Tx.commit(() ->
+        {
+            decoratorA.put("a", 1);
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization()
+            {
+                @Override
+                public void afterCompletion(final int status)
+                {
+                    decoratorA.put("fromAfterCompletion", 2);
+                    decoratorA.evict("a");
+                }
+            });
+        });
+
+        assertThat(realCacheA).containsOnlyKeys("fromAfterCompletion");
+    }
+
+    @Test
+    void writeFromAfterCommitCallbackSeesCommittedValues()
+    {
+        Tx.commit(() ->
+        {
+            decoratorA.put("a", 1);
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization()
+            {
+                @Override
+                public void afterCommit()
+                {
+                    assertThat(decoratorA.get("a", Integer.class)).isEqualTo(1);
+                    decoratorA.put("a", 2);
+                }
+            });
+        });
+
+        assertThat(realCacheA).containsEntry("a", 2);
     }
 
     @Test

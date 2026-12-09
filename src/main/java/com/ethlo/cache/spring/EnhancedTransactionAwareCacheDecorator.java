@@ -20,6 +20,7 @@ package com.ethlo.cache.spring;
  * #L%
  */
 
+import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.function.Function;
@@ -33,7 +34,6 @@ import org.springframework.lang.NonNull;
 import org.springframework.lang.Nullable;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
-import org.springframework.util.Assert;
 
 /**
  * Cache decorator that keeps changes made inside a Spring-managed transaction visible within that transaction, and
@@ -107,6 +107,25 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
         return state;
     }
 
+    /**
+     * @return Whether cache operations should be held transiently: synchronization is active and the current scope's
+     * changes have not already been copied to the delegate caches
+     */
+    private static boolean isTransactionalScope()
+    {
+        if (!TransactionSynchronizationManager.isSynchronizationActive())
+        {
+            return false;
+        }
+        final TransactionCacheState state = transientData.get();
+        return state == null || !state.isCompleting();
+    }
+
+    /**
+     * Copy transient changes to the delegate caches. Clears and evictions are applied before puts, and a failure on
+     * one entry is logged without stopping the others, so a failing delegate cannot leave stale entries behind
+     * because a later eviction was skipped.
+     */
     private static void copyTransientToDelegateCaches(final TransactionCacheState state)
     {
         for (final TransientCacheData tcd : state.all())
@@ -114,27 +133,51 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
             final Cache cache = tcd.getDelegate();
             if (tcd.isCleared())
             {
-                cache.clear();
+                apply(() -> cache.clear(), "clearing delegate cache {}", cache.getName());
             }
 
             for (Map.Entry<Object, ValueWrapper> entry : tcd.getTransientCache().entrySet())
             {
-                final Object key = entry.getKey();
-                final ValueWrapper valueWrapper = entry.getValue();
-                final Object value = valueWrapper.get();
-                if (valueWrapper == EvictMarker.INSTANCE)
+                if (entry.getValue() == EvictMarker.INSTANCE)
                 {
+                    final Object key = entry.getKey();
                     logger.debug("Evicting {} from delegate cache {}", key, cache.getName());
-                    cache.evict(key);
-                }
-                else if (!(valueWrapper instanceof ReadOnlyValueWrapper))
-                {
-                    logger.debug("Setting {}={} in delegate cache {}", key, value, cache.getName());
-                    cache.put(key, value);
+                    apply(() -> cache.evict(key), "evicting {} from delegate cache {}", key, cache.getName());
                 }
             }
+        }
 
-            tcd.getTransientCache().clear();
+        for (final TransientCacheData tcd : state.all())
+        {
+            final Cache cache = tcd.getDelegate();
+            for (Map.Entry<Object, ValueWrapper> entry : tcd.getTransientCache().entrySet())
+            {
+                final ValueWrapper valueWrapper = entry.getValue();
+                if (valueWrapper != EvictMarker.INSTANCE && !(valueWrapper instanceof ReadOnlyValueWrapper))
+                {
+                    final Object key = entry.getKey();
+                    final Object value = valueWrapper.get();
+                    logger.debug("Setting {}={} in delegate cache {}", key, value, cache.getName());
+                    apply(() -> cache.put(key, value), "setting {} in delegate cache {}", key, cache.getName());
+                }
+            }
+        }
+
+        // Everything is applied; a later flush of the same state must not repeat a clear
+        state.clear();
+    }
+
+    private static void apply(final Runnable operation, final String description, final Object... args)
+    {
+        try
+        {
+            operation.run();
+        }
+        catch (RuntimeException exc)
+        {
+            final Object[] logArgs = Arrays.copyOf(args, args.length + 1);
+            logArgs[args.length] = exc;
+            logger.warn("Failed " + description + " after commit", logArgs);
         }
     }
 
@@ -151,7 +194,7 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     @Nullable
     public ValueWrapper get(@NonNull final Object key)
     {
-        if (!TransactionSynchronizationManager.isSynchronizationActive())
+        if (!isTransactionalScope())
         {
             return getTargetCache().get(key);
         }
@@ -223,7 +266,7 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     @Nullable
     public <T> T get(final @NonNull Object key, final @NonNull Callable<T> valueLoader)
     {
-    	if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+    	if (!isTransactionalScope()) {
     		return getTargetCache().get(key, valueLoader);
     	}
         final ValueWrapper res = get(key);
@@ -240,7 +283,7 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     @Override
     public void put(final @NonNull Object key, final Object value)
     {
-    	if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+    	if (!isTransactionalScope()) {
     		getTargetCache().put(key, value);
     		return;
     	}
@@ -251,7 +294,7 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     @Nullable
     public ValueWrapper putIfAbsent(final @NonNull Object key, final Object value)
     {
-        if (errorOnUnsafe && TransactionSynchronizationManager.isSynchronizationActive())
+        if (errorOnUnsafe && isTransactionalScope())
         {
             throw new IllegalStateException("putIfAbsent is not supported inside a transaction when errorOnUnsafe is enabled");
         }
@@ -267,7 +310,7 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     @Override
     public boolean evictIfPresent(final @NonNull Object key)
     {
-        if (!TransactionSynchronizationManager.isSynchronizationActive())
+        if (!isTransactionalScope())
         {
             return getTargetCache().evictIfPresent(key);
         }
@@ -286,7 +329,7 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     @Override
     public boolean invalidate()
     {
-        if (!TransactionSynchronizationManager.isSynchronizationActive())
+        if (!isTransactionalScope())
         {
             return getTargetCache().invalidate();
         }
@@ -297,7 +340,7 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     @Override
     public void evict(final @NonNull Object key)
     {
-    	if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+    	if (!isTransactionalScope()) {
     		getTargetCache().evict(key);
     		return;
     	}
@@ -307,7 +350,7 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     @Override
     public void clear()
     {
-    	if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+    	if (!isTransactionalScope()) {
     		getTargetCache().clear();
     		return;
     	}
@@ -348,15 +391,31 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
         public void afterCommit()
         {
             logger.debug("Transaction commit. Copying to delegate cache");
+            // Cache operations from afterCommit callbacks that run after this one go straight to the delegate caches
+            state.setCompleting();
             copyTransientToDelegateCaches(state);
-            Assert.isTrue(state.all().stream().noneMatch(TransientCacheData::isDirty), "Should have no dirty caches after sync");
         }
 
         @Override
         public void afterCompletion(final int status)
         {
-            transientData.remove();
-            logger.debug("Transaction completed. Cleared transient data");
+            try
+            {
+                if (status == STATUS_COMMITTED)
+                {
+                    // Changes made by afterCommit callbacks of other synchronizations in a scope whose own
+                    // afterCommit was not invoked (registered while afterCommit callbacks were running)
+                    copyTransientToDelegateCaches(state);
+                }
+            }
+            finally
+            {
+                if (transientData.get() == state)
+                {
+                    transientData.remove();
+                }
+                logger.debug("Transaction completed. Cleared transient data");
+            }
         }
     }
 

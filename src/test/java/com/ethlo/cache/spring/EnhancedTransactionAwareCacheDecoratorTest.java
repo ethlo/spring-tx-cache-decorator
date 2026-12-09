@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.cache.Cache;
 import org.springframework.cache.concurrent.ConcurrentMapCache;
 import org.springframework.cache.support.NullValue;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * Behaviour of the decorator in flat (single-scope) transactions, driven through real Spring transactions.
@@ -332,6 +333,31 @@ class EnhancedTransactionAwareCacheDecoratorTest
 
         // Values read from the delegate are not written back
         assertThat(realCacheA).isEmpty();
+    }
+
+    @Test
+    void readsWithoutCacheCacheResultRegisterNoSynchronization()
+    {
+        realCacheA.put("foo", "bar");
+
+        Tx.commit(() ->
+        {
+            assertThat(decoratorA.get("foo", String.class)).isEqualTo("bar");
+            assertThat(decoratorA.get("missing")).isNull();
+            assertThat(TransactionSynchronizationManager.getSynchronizations()).isEmpty();
+        });
+    }
+
+    @Test
+    void oneSynchronizationPerTransactionRegardlessOfCacheCount()
+    {
+        Tx.commit(() ->
+        {
+            decoratorA.put("a", 1);
+            decoratorB.put("b", 2);
+            decoratorA.evict("c");
+            assertThat(TransactionSynchronizationManager.getSynchronizations()).hasSize(1);
+        });
     }
 
     @Test

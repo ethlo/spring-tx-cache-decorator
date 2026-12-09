@@ -119,12 +119,12 @@ class ReviewRegressionTest
         assertThat(realCache).containsOnlyKeys("non-tx");
     }
 
-    // H2: with cacheCacheResult=true, a miss becomes a cached null
+    // H2: with cacheDelegateReads (cacheCacheResult in 1.x), a miss becomes a cached null
 
     @Test
-    void repeatedMissStaysAMissWithCacheCacheResult()
+    void repeatedMissStaysAMissWithCacheDelegateReads()
     {
-        final Cache cachingDecorator = new EnhancedTransactionAwareCacheDecorator(new ConcurrentMapCache("my-cache", realCache, true), true);
+        final Cache cachingDecorator = EnhancedTransactionAwareCacheDecorator.builder(new ConcurrentMapCache("my-cache", realCache, true)).cacheDelegateReads(true).build();
         final AtomicInteger loads = new AtomicInteger();
 
         Tx.commit(() ->

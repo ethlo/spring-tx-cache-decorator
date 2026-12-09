@@ -35,6 +35,12 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.Assert;
 
+/**
+ * Cache decorator that keeps changes made inside a Spring-managed transaction visible within that transaction, and
+ * copies them to the delegate cache only after commit.
+ * <p>
+ * The asynchronous {@code retrieve} methods are not transaction-aware and always read from the delegate cache.
+ */
 public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCacheDecorator
 {
     private static final Logger logger = LoggerFactory.getLogger(EnhancedTransactionAwareCacheDecorator.class);
@@ -245,11 +251,47 @@ public class EnhancedTransactionAwareCacheDecorator extends TransactionAwareCach
     @Nullable
     public ValueWrapper putIfAbsent(final @NonNull Object key, final Object value)
     {
-        if (errorOnUnsafe)
+        if (errorOnUnsafe && TransactionSynchronizationManager.isSynchronizationActive())
         {
-            throw new IllegalStateException("Not allowed to be used in a transactional mode");
+            throw new IllegalStateException("putIfAbsent is not supported inside a transaction when errorOnUnsafe is enabled");
         }
         return getTargetCache().putIfAbsent(key, value);
+    }
+
+    /**
+     * Inside a transaction, the eviction is visible immediately within the transaction and applied to the delegate
+     * cache on commit, like {@link #evict(Object)}.
+     *
+     * @return Whether the key was present, as seen by the current transaction
+     */
+    @Override
+    public boolean evictIfPresent(final @NonNull Object key)
+    {
+        if (!TransactionSynchronizationManager.isSynchronizationActive())
+        {
+            return getTargetCache().evictIfPresent(key);
+        }
+        final boolean present = get(key) != null;
+        evict(key);
+        return present;
+    }
+
+    /**
+     * Inside a transaction, the invalidation is visible immediately within the transaction and applied to the
+     * delegate cache on commit, like {@link #clear()}.
+     *
+     * @return Outside a transaction, the delegate's result. Inside a transaction, false, as prior presence of
+     * entries is not determined.
+     */
+    @Override
+    public boolean invalidate()
+    {
+        if (!TransactionSynchronizationManager.isSynchronizationActive())
+        {
+            return getTargetCache().invalidate();
+        }
+        clear();
+        return false;
     }
 
     @Override

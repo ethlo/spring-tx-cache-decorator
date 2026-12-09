@@ -167,7 +167,6 @@ class KnownDefectsTest
     // H4: evictIfPresent and invalidate bypass the transient layer
 
     @Test
-    @Disabled("H4: evictIfPresent is not reflected inside the transaction and an earlier put is written back on commit")
     void evictIfPresentInsideTransactionIsHonoured()
     {
         realCache.put("k", "old");
@@ -183,7 +182,6 @@ class KnownDefectsTest
     }
 
     @Test
-    @Disabled("H4: invalidate is not reflected inside the transaction and earlier puts are written back on commit")
     void invalidateInsideTransactionIsHonoured()
     {
         realCache.put("k", "old");
@@ -253,7 +251,6 @@ class KnownDefectsTest
     // M1, M2: Cache contract deviations
 
     @Test
-    @Disabled("M1: putIfAbsent throws even when no transaction is active")
     void putIfAbsentOutsideTransactionDelegates()
     {
         assertThat(decorator.putIfAbsent("k", "v")).isNull();

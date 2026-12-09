@@ -403,6 +403,53 @@ class EnhancedTransactionAwareCacheDecoratorTest
     }
 
     @Test
+    void evictIfPresentOutsideTransactionDelegates()
+    {
+        decoratorA.put("foo", "bar");
+        assertThat(decoratorA.evictIfPresent("foo")).isTrue();
+        assertThat(decoratorA.evictIfPresent("foo")).isFalse();
+        assertThat(realCacheA).isEmpty();
+    }
+
+    @Test
+    void evictIfPresentInsideTransactionReportsPresenceAndIsDiscardedOnRollback()
+    {
+        decoratorA.put("foo", "bar");
+
+        Tx.rollback(() ->
+        {
+            assertThat(decoratorA.evictIfPresent("foo")).isTrue();
+            assertThat(decoratorA.evictIfPresent("foo")).isFalse();
+            assertThat(decoratorA.evictIfPresent("never")).isFalse();
+            assertThat(realCacheA).containsKey("foo");
+        });
+
+        assertThat(realCacheA).containsEntry("foo", "bar");
+    }
+
+    @Test
+    void invalidateOutsideTransactionDelegates()
+    {
+        decoratorA.put("foo", "bar");
+        decoratorA.invalidate();
+        assertThat(realCacheA).isEmpty();
+    }
+
+    @Test
+    void invalidateInsideTransactionIsDiscardedOnRollback()
+    {
+        decoratorA.put("foo", "bar");
+
+        Tx.rollback(() ->
+        {
+            decoratorA.invalidate();
+            assertThat(decoratorA.get("foo")).isNull();
+        });
+
+        assertThat(realCacheA).containsEntry("foo", "bar");
+    }
+
+    @Test
     void withoutCacheCacheResultDelegateChangesAreSeenImmediately()
     {
         realCacheA.put("foo", "bar");

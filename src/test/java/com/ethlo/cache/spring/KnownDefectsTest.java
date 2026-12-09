@@ -66,7 +66,6 @@ class KnownDefectsTest
     // H1: nested and suspended transactions share one state
 
     @Test
-    @Disabled("H1: writes from a rolled-back REQUIRES_NEW are published when the outer transaction commits")
     void requiresNewRollbackIsNotPublishedByOuterCommit()
     {
         Tx.commit(() ->
@@ -84,7 +83,6 @@ class KnownDefectsTest
     }
 
     @Test
-    @Disabled("H1: a REQUIRES_NEW commit is only applied when (and if) the outer transaction commits")
     void requiresNewCommitIsAppliedWhenItCommits()
     {
         realCache.put("k", "stale");
@@ -104,7 +102,6 @@ class KnownDefectsTest
     }
 
     @Test
-    @Disabled("H1: the inner REQUIRES_NEW does not see uncommitted writes of the suspended outer transaction")
     void requiresNewDoesNotSeeOuterUncommittedWrites()
     {
         Tx.commit(() ->
@@ -116,7 +113,6 @@ class KnownDefectsTest
     }
 
     @Test
-    @Disabled("H1: a NOT_SUPPORTED scope inside a transaction parks its writes in the suspended transaction's state")
     void notSupportedScopeDoesNotJoinSuspendedTransaction()
     {
         Tx.rollback(() ->
@@ -206,7 +202,6 @@ class KnownDefectsTest
     // H5: caches with the same name share transient state
 
     @Test
-    @Disabled("H5: two delegates with the same cache name share one transient map and flush to the first delegate")
     void sameNamedCachesAreKeptApart()
     {
         final ConcurrentMap<Object, Object> local = new ConcurrentHashMap<>();

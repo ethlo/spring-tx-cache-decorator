@@ -4,14 +4,14 @@ package com.ethlo.cache.spring;
  * #%L
  * spring-tx-cache-decorator
  * %%
- * Copyright (C) 2018 - 2019 Morten Haraldsen (ethlo)
+ * Copyright (C) 2018 - 2024 Morten Haraldsen (ethlo)
  * %%
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
- *
+ * 
  *      http://www.apache.org/licenses/LICENSE-2.0
- *
+ * 
  * Unless required by applicable law or agreed to in writing, software
  * distributed under the License is distributed on an "AS IS" BASIS,
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
@@ -21,24 +21,31 @@ package com.ethlo.cache.spring;
  */
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.io.IOException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.powermock.core.classloader.annotations.PrepareForTest;
-import org.powermock.modules.junit4.PowerMockRunner;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.cache.Cache;
 import org.springframework.cache.concurrent.ConcurrentMapCache;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.cache.support.NullValue;
 
-@RunWith(PowerMockRunner.class)
-@PrepareForTest(TransactionSynchronizationManager.class)
-public class EnhancedTransactionAwareCacheDecoratorTest extends AbstractTransactionIsolatingCacheDecoratorTest
+/**
+ * Behaviour of the decorator in flat (single-scope) transactions, driven through real Spring transactions.
+ */
+class EnhancedTransactionAwareCacheDecoratorTest
 {
-    @Before
-    public void setup()
+    private ConcurrentMap<Object, Object> realCacheA;
+    private ConcurrentMap<Object, Object> realCacheB;
+    private Cache decoratorA;
+    private Cache decoratorB;
+
+    @BeforeEach
+    void setup()
     {
         EnhancedTransactionAwareCacheDecorator.reset();
         realCacheA = new ConcurrentHashMap<>();
@@ -47,18 +54,296 @@ public class EnhancedTransactionAwareCacheDecoratorTest extends AbstractTransact
         decoratorB = new EnhancedTransactionAwareCacheDecorator(new ConcurrentMapCache("my-cache-b", realCacheB, true));
     }
 
-    @Test
-    public void testPerformUnsafePutIfAbsentAllowed()
+    @AfterEach
+    void checkCleanupOk()
     {
-        realCacheA = new ConcurrentHashMap<>();
-        decoratorA = new EnhancedTransactionAwareCacheDecorator(new ConcurrentMapCache("my-cache", realCacheA, true), false, true);
-        mockTxnManager(true);
-        decoratorA.putIfAbsent("foo", "bar");
+        assertThat(Tx.isActive()).isFalse();
+        assertThat(EnhancedTransactionAwareCacheDecorator.isDirty()).isFalse();
     }
 
-    @After
-    public void checkCleanupOk()
+    @Test
+    void putOutsideTransactionGoesStraightToDelegate()
     {
-        assertThat(EnhancedTransactionAwareCacheDecorator.isDirty()).isFalse();
+        decoratorA.put("foo", "bar");
+        assertThat(realCacheA).containsEntry("foo", "bar");
+    }
+
+    @Test
+    void putNullOutsideTransactionStoresNullValue()
+    {
+        decoratorB.put("foo", null);
+        assertThat(realCacheB.get("foo")).isEqualTo(NullValue.INSTANCE);
+    }
+
+    @Test
+    void nativeCacheAndName()
+    {
+        assertThat(decoratorA.getNativeCache()).isSameAs(realCacheA);
+        assertThat(decoratorA.getName()).isEqualTo("my-cache-a");
+        assertThat(decoratorB.getName()).isEqualTo("my-cache-b");
+    }
+
+    @Test
+    void putIfAbsentInsideTransactionThrowsByDefault()
+    {
+        Tx.commit(() -> assertThatThrownBy(() -> decoratorA.putIfAbsent("foo", "bar")).isInstanceOf(IllegalStateException.class));
+        assertThat(realCacheA).isEmpty();
+    }
+
+    @Test
+    void putIfAbsentInsideTransactionWritesToDelegateWhenUnsafeAllowed()
+    {
+        final Cache decorator = new EnhancedTransactionAwareCacheDecorator(new ConcurrentMapCache("my-cache", realCacheA, true), false, false);
+        Tx.rollback(() -> assertThat(decorator.putIfAbsent("foo", "bar")).isNull());
+
+        // Documented as unsafe: the write bypasses the transaction
+        assertThat(realCacheA).containsEntry("foo", "bar");
+    }
+
+    @Test
+    void putNullInsideTransactionIsVisibleAsCachedNullAndCommitted()
+    {
+        Tx.commit(() ->
+        {
+            decoratorB.put("foo", null);
+
+            final Cache.ValueWrapper wrapper = decoratorB.get("foo");
+            assertThat(wrapper).isNotNull();
+            assertThat(wrapper.get()).isNull();
+            assertThat(decoratorB.get("foo", Object.class)).isNull();
+            assertThat(realCacheB).doesNotContainKey("foo");
+        });
+
+        assertThat(realCacheB.get("foo")).isEqualTo(NullValue.INSTANCE);
+    }
+
+    @Test
+    void putIsVisibleInsideTransactionAndDiscardedOnRollback()
+    {
+        Tx.rollback(() ->
+        {
+            decoratorA.put("foo", "bar");
+            assertThat(decoratorA.get("foo", String.class)).isEqualTo("bar");
+            assertThat(realCacheA).doesNotContainKey("foo");
+        });
+
+        assertThat(realCacheA).doesNotContainKey("foo");
+        assertThat(decoratorA.get("foo")).isNull();
+    }
+
+    @Test
+    void putIsVisibleInsideTransactionAndCopiedOnCommit()
+    {
+        Tx.commit(() ->
+        {
+            decoratorA.put("foo", "bar");
+            assertThat(decoratorA.get("foo", String.class)).isEqualTo("bar");
+            assertThat(realCacheA).doesNotContainKey("foo");
+        });
+
+        assertThat(realCacheA).containsEntry("foo", "bar");
+    }
+
+    @Test
+    void putsToSeveralCachesAreKeptApartAndCopiedOnCommit()
+    {
+        Tx.commit(() ->
+        {
+            decoratorA.put("foo", "bar");
+            decoratorB.put("foo2", "bar2");
+
+            assertThat(decoratorA.get("foo", String.class)).isEqualTo("bar");
+            assertThat(decoratorA.get("foo2")).isNull();
+            assertThat(decoratorB.get("foo2", String.class)).isEqualTo("bar2");
+            assertThat(decoratorB.get("foo")).isNull();
+            assertThat(realCacheA).isEmpty();
+            assertThat(realCacheB).isEmpty();
+        });
+
+        assertThat(realCacheA).containsOnlyKeys("foo").containsEntry("foo", "bar");
+        assertThat(realCacheB).containsOnlyKeys("foo2").containsEntry("foo2", "bar2");
+    }
+
+    @Test
+    void overwriteIsVisibleInsideTransactionAndDiscardedOnRollback()
+    {
+        decoratorA.put("foo", "bar");
+
+        Tx.rollback(() ->
+        {
+            assertThat(decoratorA.get("foo", String.class)).isEqualTo("bar");
+            decoratorA.put("foo", "baz");
+            assertThat(decoratorA.get("foo", String.class)).isEqualTo("baz");
+        });
+
+        assertThat(realCacheA).containsEntry("foo", "bar");
+    }
+
+    @Test
+    void evictIsVisibleInsideTransactionAndAppliedOnCommit()
+    {
+        decoratorA.put("foo", "bar");
+
+        Tx.commit(() ->
+        {
+            assertThat(decoratorA.get("foo", String.class)).isEqualTo("bar");
+            decoratorA.evict("foo");
+            assertThat(decoratorA.get("foo")).isNull();
+            assertThat(realCacheA).containsKey("foo");
+        });
+
+        assertThat(realCacheA).doesNotContainKey("foo");
+    }
+
+    @Test
+    void evictIsDiscardedOnRollback()
+    {
+        decoratorA.put("foo", "bar");
+
+        Tx.rollback(() -> decoratorA.evict("foo"));
+
+        assertThat(realCacheA).containsEntry("foo", "bar");
+    }
+
+    @Test
+    void evictThenPutInsideTransactionCommitsTheNewValue()
+    {
+        decoratorA.put("foo", "bar");
+
+        Tx.commit(() ->
+        {
+            decoratorA.evict("foo");
+            decoratorA.put("foo", "baz");
+            assertThat(decoratorA.get("foo", String.class)).isEqualTo("baz");
+        });
+
+        assertThat(realCacheA).containsEntry("foo", "baz");
+    }
+
+    @Test
+    void putThenEvictInsideTransactionCommitsTheEviction()
+    {
+        decoratorA.put("foo", "bar");
+
+        Tx.commit(() ->
+        {
+            decoratorA.put("foo", "baz");
+            decoratorA.evict("foo");
+            assertThat(decoratorA.get("foo")).isNull();
+        });
+
+        assertThat(realCacheA).doesNotContainKey("foo");
+    }
+
+    @Test
+    void clearIsVisibleInsideTransactionAndAppliedOnCommit()
+    {
+        decoratorA.put("foo", "bar");
+
+        Tx.commit(() ->
+        {
+            assertThat(decoratorA.get("foo", String.class)).isEqualTo("bar");
+            decoratorA.clear();
+            assertThat(decoratorA.get("foo")).isNull();
+            assertThat(realCacheA).containsKey("foo");
+        });
+
+        assertThat(realCacheA).isEmpty();
+    }
+
+    @Test
+    void clearIsDiscardedOnRollback()
+    {
+        decoratorA.put("foo", "bar");
+
+        Tx.rollback(() -> decoratorA.clear());
+
+        assertThat(realCacheA).containsEntry("foo", "bar");
+    }
+
+    @Test
+    void putsAfterClearSurviveCommit()
+    {
+        decoratorA.put("foo", "bar");
+
+        Tx.commit(() ->
+        {
+            decoratorA.clear();
+            decoratorA.put("para", "bel");
+        });
+
+        assertThat(realCacheA).containsOnlyKeys("para").containsEntry("para", "bel");
+    }
+
+    @Test
+    void valueLoaderIsUsedOnlyWhenMissingAndResultIsCommitted()
+    {
+        decoratorA.put("foo", "bar");
+
+        Tx.commit(() ->
+        {
+            assertThat(decoratorA.get("foo", () -> "fresh")).isEqualTo("bar");
+            decoratorA.clear();
+            assertThat(decoratorA.get("foo", () -> "fresh")).isEqualTo("fresh");
+            assertThat(decoratorA.get("foo", () -> "fresher")).isEqualTo("fresh");
+        });
+
+        assertThat(realCacheA).containsEntry("foo", "fresh");
+    }
+
+    @Test
+    void valueLoaderResultIsDiscardedOnRollback()
+    {
+        Tx.rollback(() -> assertThat(decoratorA.get("foo", () -> "fresh")).isEqualTo("fresh"));
+
+        assertThat(realCacheA).doesNotContainKey("foo");
+    }
+
+    @Test
+    void valueLoaderExceptionInsideTransactionIsWrapped()
+    {
+        Tx.commit(() -> assertThatThrownBy(() -> decoratorA.get("foo", () ->
+        {
+            throw new IOException("Oh noes");
+        })).isInstanceOf(Cache.ValueRetrievalException.class).hasCauseInstanceOf(IOException.class));
+    }
+
+    @Test
+    void valueLoaderExceptionOutsideTransactionIsWrapped()
+    {
+        assertThatThrownBy(() -> decoratorA.get("foo", () ->
+        {
+            throw new IOException("Oh noes");
+        })).isInstanceOf(Cache.ValueRetrievalException.class);
+    }
+
+    @Test
+    void cacheCacheResultKeepsDelegateValueForTheRestOfTheTransaction()
+    {
+        final Cache decorator = new EnhancedTransactionAwareCacheDecorator(new ConcurrentMapCache("my-cache-a", realCacheA, true), true);
+        realCacheA.put("foo", "bar");
+
+        Tx.commit(() ->
+        {
+            assertThat(decorator.get("foo", String.class)).isEqualTo("bar");
+            realCacheA.clear();
+            assertThat(decorator.get("foo", String.class)).isEqualTo("bar");
+        });
+
+        // Values read from the delegate are not written back
+        assertThat(realCacheA).isEmpty();
+    }
+
+    @Test
+    void withoutCacheCacheResultDelegateChangesAreSeenImmediately()
+    {
+        realCacheA.put("foo", "bar");
+
+        Tx.commit(() ->
+        {
+            assertThat(decoratorA.get("foo", String.class)).isEqualTo("bar");
+            realCacheA.put("foo", "changed-by-other-transaction");
+            assertThat(decoratorA.get("foo", String.class)).isEqualTo("changed-by-other-transaction");
+        });
     }
 }

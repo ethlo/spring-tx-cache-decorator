@@ -40,6 +40,7 @@ final class Tx
 
     private Tx()
     {
+        // Utility class
     }
 
     /**
@@ -115,6 +116,7 @@ final class Tx
         @Override
         protected void doBegin(final Object transaction, final TransactionDefinition definition)
         {
+            // No resource to begin
         }
 
         @Override
@@ -126,16 +128,19 @@ final class Tx
         @Override
         protected void doResume(final Object transaction, final Object suspendedResources)
         {
+            // No resource to resume
         }
 
         @Override
         protected void doCommit(final DefaultTransactionStatus status)
         {
+            // No resource to commit
         }
 
         @Override
         protected void doRollback(final DefaultTransactionStatus status)
         {
+            // No resource to roll back
         }
     }
 }

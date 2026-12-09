@@ -361,6 +361,48 @@ class EnhancedTransactionAwareCacheDecoratorTest
     }
 
     @Test
+    void cacheCacheResultReturnsTheSameWrapperOnRepeatedReads()
+    {
+        final Cache decorator = new EnhancedTransactionAwareCacheDecorator(new ConcurrentMapCache("my-cache-a", realCacheA, true), true);
+        realCacheA.put("foo", "bar");
+
+        Tx.commit(() ->
+        {
+            final Cache.ValueWrapper first = decorator.get("foo");
+            assertThat(first).isNotNull();
+            assertThat(decorator.get("foo")).isSameAs(first);
+        });
+    }
+
+    @Test
+    void cacheCacheResultKeepsACachedNullFromTheDelegateAsCachedNull()
+    {
+        final Cache decorator = new EnhancedTransactionAwareCacheDecorator(new ConcurrentMapCache("my-cache-a", realCacheA, true), true);
+        realCacheA.put("foo", NullValue.INSTANCE);
+
+        Tx.commit(() ->
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                final Cache.ValueWrapper wrapper = decorator.get("foo");
+                assertThat(wrapper).isNotNull();
+                assertThat(wrapper.get()).isNull();
+            }
+            assertThat(decorator.get("foo", () -> "loaded")).isNull();
+        });
+
+        assertThat(realCacheA).containsEntry("foo", NullValue.INSTANCE);
+    }
+
+    @Test
+    void getWithWrongTypeThrowsIllegalStateOutsideTransaction()
+    {
+        decoratorA.put("foo", "bar");
+        assertThatThrownBy(() -> decoratorA.get("foo", Integer.class)).isInstanceOf(IllegalStateException.class);
+        assertThat(decoratorA.get("foo", Object.class)).isEqualTo("bar");
+    }
+
+    @Test
     void withoutCacheCacheResultDelegateChangesAreSeenImmediately()
     {
         realCacheA.put("foo", "bar");

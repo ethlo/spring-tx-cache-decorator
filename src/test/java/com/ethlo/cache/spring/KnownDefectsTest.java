@@ -127,7 +127,6 @@ class KnownDefectsTest
     // H2: with cacheCacheResult=true, a miss becomes a cached null
 
     @Test
-    @Disabled("H2: a repeated miss is reported as a cached null and the value loader is skipped")
     void repeatedMissStaysAMissWithCacheCacheResult()
     {
         final Cache cachingDecorator = new EnhancedTransactionAwareCacheDecorator(new ConcurrentMapCache("my-cache", realCache, true), true);
@@ -263,7 +262,6 @@ class KnownDefectsTest
     }
 
     @Test
-    @Disabled("M2: get(key, type) does not check the type inside a transaction")
     void getWithWrongTypeThrowsIllegalStateInsideTransaction()
     {
         Tx.commit(() ->

@@ -20,6 +20,7 @@ package com.ethlo.cache.spring;
  * #L%
  */
 
+import java.util.Collections;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -28,13 +29,16 @@ import org.springframework.cache.Cache;
 final class TransientCacheData
 {
     private final Map<Object, Cache.ValueWrapper> transientCache = new ConcurrentHashMap<>();
+    private final Map<Object, Cache.ValueWrapper> readOnlyView = Collections.unmodifiableMap(transientCache);
     private final Cache delegate;
+    private final TransactionCacheState owner;
 
     private boolean isCleared = false;
 
-    TransientCacheData(Cache delegate)
+    TransientCacheData(final Cache delegate, final TransactionCacheState owner)
     {
         this.delegate = delegate;
+        this.owner = owner;
     }
 
     boolean isCleared()
@@ -42,14 +46,33 @@ final class TransientCacheData
         return isCleared;
     }
 
-    void setCleared()
+    Cache.ValueWrapper get(final Object key)
     {
-        isCleared = true;
+        return transientCache.get(key);
     }
 
+    void put(final Object key, final Cache.ValueWrapper value)
+    {
+        owner.beforeChange(this, key);
+        transientCache.put(key, value);
+    }
+
+    /**
+     * Mark the delegate cache to be cleared on commit, and forget all transient entries
+     */
+    void clear()
+    {
+        owner.beforeClear(this);
+        isCleared = true;
+        transientCache.clear();
+    }
+
+    /**
+     * @return A read-only view of the transient entries
+     */
     Map<Object, Cache.ValueWrapper> getTransientCache()
     {
-        return this.transientCache;
+        return readOnlyView;
     }
 
     Cache getDelegate()
@@ -60,5 +83,35 @@ final class TransientCacheData
     boolean isDirty()
     {
         return transientCache.values().stream().anyMatch(valueWrapper -> (!(valueWrapper instanceof ReadOnlyValueWrapper)));
+    }
+
+    /**
+     * Put back an earlier state, without journaling. For rolling back to a savepoint.
+     */
+    void restore(final Map<Object, Cache.ValueWrapper> entries, final boolean cleared)
+    {
+        transientCache.clear();
+        transientCache.putAll(entries);
+        isCleared = cleared;
+    }
+
+    /**
+     * Put back an earlier value of one key, without journaling. A null value removes the key.
+     */
+    void restore(final Object key, final Cache.ValueWrapper value)
+    {
+        if (value == null)
+        {
+            transientCache.remove(key);
+        }
+        else
+        {
+            transientCache.put(key, value);
+        }
+    }
+
+    void restoreCleared(final boolean cleared)
+    {
+        isCleared = cleared;
     }
 }

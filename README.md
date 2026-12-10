@@ -6,7 +6,7 @@
 Simple, transaction-aware cache decorator that holds cache values transiently until commit to avoid polluting the cache with invalid values in case of a rollback.
 
 ## Requirements
-Java 17+ and Spring Framework 6.1+ (Spring Boot 3.2+). Built against Spring 6.1 and tested against 6.1, 6.2 and 7.1.
+Java 17+ and Spring Framework 6.2+ (Spring Boot 3.4+). Built against Spring 6.2 and tested against 6.2 and 7.1.
 
 ## How to use
 ```java
@@ -48,7 +48,7 @@ This decorator on the other hand, holds a transient cache for the duration of th
 No, it will not. This decorator will just prevent the underlying cache to be populated with data before the transaction is committed. Also, the cache isolation can be considered `READ COMMITTED`, i.e. if another transaction updates the cache (and commits) it will be instantly visible, except if `cacheDelegateReads` is enabled and the value has already been read.
 
 ## Behaviour details
-* **Nested and suspended transactions.** Each transaction scope has its own view. A `REQUIRES_NEW` transaction does not see the suspended outer transaction's uncommitted changes, and its own changes are applied when it commits (or discarded when it rolls back), independently of the outer transaction. The same applies to `NOT_SUPPORTED` scopes. `NESTED` (savepoint) transactions share their parent's view; rolling back to a savepoint does not discard cache changes made after it.
+* **Nested and suspended transactions.** Each transaction scope has its own view. A `REQUIRES_NEW` transaction does not see the suspended outer transaction's uncommitted changes, and its own changes are applied when it commits (or discarded when it rolls back), independently of the outer transaction. The same applies to `NOT_SUPPORTED` scopes. `NESTED` (savepoint) transactions share their parent's view, and rolling back to a savepoint discards the cache changes made after it. This also applies to savepoints created with `TransactionStatus.createSavepoint()`.
 * **`evictIfPresent` and `invalidate`** (used by `@CacheEvict(beforeInvocation = true)`) behave like `evict` and `clear` inside a transaction: visible immediately, applied on commit.
 * **`putIfAbsent`** works against the transaction's view inside a transaction: an absent key is put transiently and written on commit. The delegate is not locked, so a value another transaction puts in the meantime is overwritten on commit.
 * **After-commit callbacks.** Cache operations from other `afterCommit`/`afterCompletion` callbacks (including `@TransactionalEventListener`) reach the delegate cache.
@@ -60,6 +60,7 @@ No, it will not. This decorator will just prevent the underlying cache to be pop
 * `errorOnUnsafe` is gone: `putIfAbsent` is now transactional (see above).
 * The decorator implements `Cache` directly and no longer extends Spring's `TransactionAwareCacheDecorator`. The dependency is `spring-context` instead of `spring-context-support`.
 * `EvictMarker`, `ReadOnlyValueWrapper`, `TransactionCacheState`, `TransientCacheData` and the static `reset()`/`isDirty()` methods are no longer public.
+* Spring Framework 6.2 or later is required (Spring Boot 3.4+), for the savepoint callbacks used to support `NESTED` rollbacks.
 * Use `EnhancedTransactionAwareCacheManager` instead of writing your own cache manager wrapper.
 
 ## References

@@ -15,8 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         java: [ 17, 21 ]
-        # Oldest supported, latest 6.x and latest 7.x
-        spring: [ 6.1.21, 6.2.19, 7.1.0 ]
+        # Oldest supported (latest 6.2.x) and latest 7.x
+        spring: [ 6.2.19, 7.1.0 ]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6

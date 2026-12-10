@@ -8,7 +8,7 @@
         <maven.compiler.release>17</maven.compiler.release>
         <gpg.skip>true</gpg.skip>
         <!-- Compile against the oldest supported Spring version -->
-        <spring.version>6.1.21</spring.version>
+        <spring.version>6.2.19</spring.version>
     </properties>
     <groupId>com.ethlo.cache</groupId>
     <artifactId>spring-tx-cache-decorator</artifactId>

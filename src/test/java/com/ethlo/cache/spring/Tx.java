@@ -22,6 +22,7 @@ package com.ethlo.cache.spring;
 
 import java.util.function.Consumer;
 
+import org.springframework.transaction.SavepointManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.AbstractPlatformTransactionManager;
@@ -32,7 +33,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * Runs code in real Spring-managed transactions, so the decorator is exercised through the actual
  * synchronization lifecycle (registration, suspend/resume, afterCommit, afterCompletion) instead of mocks.
- * There is no underlying resource; commit and rollback only drive the synchronization callbacks.
+ * There is no underlying resource; commit, rollback and savepoints only drive the synchronization callbacks.
  */
 final class Tx
 {
@@ -87,6 +88,15 @@ final class Tx
         execute(TransactionDefinition.PROPAGATION_NOT_SUPPORTED, status -> action.run());
     }
 
+    /**
+     * Run in a nested transaction (a savepoint in the current one), committing unless the action marks it
+     * rollback-only
+     */
+    static void nested(final Consumer<TransactionStatus> action)
+    {
+        execute(TransactionDefinition.PROPAGATION_NESTED, action);
+    }
+
     static boolean isActive()
     {
         return TransactionSynchronizationManager.isSynchronizationActive();
@@ -101,10 +111,15 @@ final class Tx
 
     private static final class NoOpTransactionManager extends AbstractPlatformTransactionManager
     {
+        private NoOpTransactionManager()
+        {
+            setNestedTransactionAllowed(true);
+        }
+
         @Override
         protected Object doGetTransaction()
         {
-            return new Object();
+            return new NoOpTransaction();
         }
 
         @Override
@@ -141,6 +156,30 @@ final class Tx
         protected void doRollback(final DefaultTransactionStatus status)
         {
             // No resource to roll back
+        }
+    }
+
+    /**
+     * Transaction object whose savepoints are plain objects
+     */
+    private static final class NoOpTransaction implements SavepointManager
+    {
+        @Override
+        public Object createSavepoint()
+        {
+            return new Object();
+        }
+
+        @Override
+        public void rollbackToSavepoint(final Object savepoint)
+        {
+            // No resource to roll back
+        }
+
+        @Override
+        public void releaseSavepoint(final Object savepoint)
+        {
+            // No resource to release
         }
     }
 }

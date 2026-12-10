@@ -234,7 +234,7 @@ public class EnhancedTransactionAwareCacheDecorator implements Cache
         final TransientCacheData existing = existingTcd();
         if (existing != null)
         {
-            final ValueWrapper res = existing.getTransientCache().get(key);
+            final ValueWrapper res = existing.get(key);
             if (res == EvictMarker.INSTANCE || res == MISS)
             {
                 // Explicitly evicted in this transaction, or known to be missing from the delegate
@@ -261,7 +261,7 @@ public class EnhancedTransactionAwareCacheDecorator implements Cache
         // Avoid the delegate cache being utilized again for this transaction. A miss stays a miss; a cached null
         // (from a delegate allowing null values) stays a cached null.
         final ValueWrapper result = fromRealCache != null ? new ReadOnlyValueWrapper(fromRealCache.get()) : MISS;
-        tcdForWrite().getTransientCache().put(key, result);
+        tcdForWrite().put(key, result);
         return fromRealCache != null ? result : null;
     }
 
@@ -309,7 +309,7 @@ public class EnhancedTransactionAwareCacheDecorator implements Cache
         }
 
         final T storedData = (T) new LoadFunction(valueLoader).apply(key);
-        tcdForWrite().getTransientCache().put(key, new SimpleValueWrapper(storedData));
+        tcdForWrite().put(key, new SimpleValueWrapper(storedData));
         return storedData;
     }
 
@@ -321,7 +321,7 @@ public class EnhancedTransactionAwareCacheDecorator implements Cache
             targetCache.put(key, value);
             return;
         }
-        tcdForWrite().getTransientCache().put(key, new SimpleValueWrapper(value));
+        tcdForWrite().put(key, new SimpleValueWrapper(value));
     }
 
     /**
@@ -404,7 +404,7 @@ public class EnhancedTransactionAwareCacheDecorator implements Cache
             targetCache.evict(key);
             return;
         }
-        tcdForWrite().getTransientCache().put(key, EvictMarker.INSTANCE);
+        tcdForWrite().put(key, EvictMarker.INSTANCE);
     }
 
     @Override
@@ -415,13 +415,12 @@ public class EnhancedTransactionAwareCacheDecorator implements Cache
             targetCache.clear();
             return;
         }
-        final TransientCacheData tcd = tcdForWrite();
-        tcd.setCleared();
-        tcd.getTransientCache().clear();
+        tcdForWrite().clear();
     }
 
     /**
-     * Copies one scope's transient changes to the delegate caches on commit. While its transaction is suspended
+     * Copies one scope's transient changes to the delegate caches on commit. Changes made after a savepoint are
+     * discarded when the transaction rolls back to it (for example a PROPAGATION_NESTED transaction rolling back). While its transaction is suspended
      * (for example by REQUIRES_NEW or NOT_SUPPORTED), its state is taken off the thread so the inner scope starts
      * with its own, and it is put back on resume.
      */
@@ -446,6 +445,19 @@ public class EnhancedTransactionAwareCacheDecorator implements Cache
         {
             transientData.set(state);
             logger.debug("Transaction resumed. Restored transient data");
+        }
+
+        @Override
+        public void savepoint(final Object savepoint)
+        {
+            state.savepoint(savepoint);
+        }
+
+        @Override
+        public void savepointRollback(final Object savepoint)
+        {
+            logger.debug("Rollback to savepoint. Discarding transient data changed after it");
+            state.rollbackTo(savepoint);
         }
 
         @Override
